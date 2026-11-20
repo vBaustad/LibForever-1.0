@@ -12,7 +12,7 @@
 --   data       shared access to generated Forever data (recipes, professions, stations)
 --   store      saved-variable defaults, schema versions and ordered migrations, and whether
 --              the client loaded the saved variables at all (SavedVariablesLoaded)
-local MAJOR, MINOR = "LibForever-1.0", 19
+local MAJOR, MINOR = "LibForever-1.0", 21
 local LIB = LibStub and LibStub:NewLibrary(MAJOR, MINOR)
 if not LIB then return end
 
@@ -87,16 +87,49 @@ function LIB.NormalizeRealm(realm)
     return (tostring(realm or ""):gsub("[%s%-']", ""))
 end
 
--- The extra parentheses matter: gsub returns the string AND the number of replacements, and without
--- them a caller that passes Realm() straight on carries that number with it.
+-- The realm the client names, else the one it last named for this character, else nil.
+-- Forever's build 1.60.1.71037 (installed 2026-11-20) names none: GetRealmName(), GetNormalizedRealmName() and
+-- UnitFullName's realm are all "", GetRealmID() is 0, GetGuildInfo's realm is nil and the roster names guildies
+-- without one (the owner's /dump). Every key an addon keeps was written with the realm, so a key built without
+-- it - "Name-" - was nobody anyone knew: Grudgekeeper's guild store ("YippYapp-") came up empty, every kill order
+-- the guild passed on arrived again as a letter, and a whisper went to "Onkel Erling-". So the realm is
+-- remembered per character in the saved tables the lib knows (LIB.RememberRealm), and where it never was - a
+-- client that updated before this lib did - found in that character's own old keys there (LIB.RecallRealm).
+-- An empty string from the client counts as none ("" is true in Lua, which is how it slipped through).
+local realmNow, realmTried, realmKept
 function LIB.Realm()
-    return GetNormalizedRealmName() or LIB.NormalizeRealm(GetRealmName())
+    local r = GetNormalizedRealmName and GetNormalizedRealmName()
+    if type(r) ~= "string" or r == "" then
+        local raw = GetRealmName and GetRealmName()
+        r = (type(raw) == "string" and raw ~= "") and LIB.NormalizeRealm(raw) or nil
+    end
+    if r then
+        -- kept for a session to come, once a saved table is there to keep it in (early calls find none)
+        if r ~= realmNow or not realmKept then
+            realmNow = r
+            realmKept = LIB.RememberRealm and LIB.RememberRealm(r) or false
+        end
+        return r
+    end
+    if not realmNow and not realmTried and LIB.RecallRealm then
+        local found, final = LIB.RecallRealm()
+        realmTried = final                 -- asked again later while the saved tables are not there yet
+        if found then
+            realmNow = found
+            LIB.RememberRealm(found)
+        end
+    end
+    return realmNow
 end
 
---- Always "Name-Realm", the form addon messages and the guild roster use.
+--- Always "Name-Realm", the form addon messages and the guild roster use - or the name alone while no realm is
+--- known at all, never "Name-".
 function LIB.FullName(name)
     if not name or name == "" then return nil end
-    if not name:find("-", 1, true) then name = name .. "-" .. LIB.Realm() end
+    if not name:find("-", 1, true) then
+        local realm = LIB.Realm()
+        if realm then name = name .. "-" .. realm end
+    end
     return name
 end
 
@@ -205,8 +238,11 @@ end
 --- Who I am, as "Name-Realm" with the surname included. One code path with UnitKey, so the surname
 --- and the secret check can't be right in one place and wrong in the other.
 function LIB.Me()
-    if not LIB.me then LIB.me = LIB.UnitKey("player") end
-    return LIB.me
+    if LIB.me then return LIB.me end
+    local key = LIB.UnitKey("player")
+    -- kept only once it has its realm: a first answer without one would be kept for the session (2026-11-20)
+    if key and key:find("-", 1, true) then LIB.me = key end
+    return key
 end
 
 --- Is this stored name the character we are playing now? It accepts the short form a key written
@@ -349,8 +385,12 @@ end
 --- their suffix. Storage and comparisons still use the full "Name-Realm" form.
 function LIB.WhisperName(full)
     if not full or full == "" then return full end
-    local name, realm = full:match("^(.-)%-(.+)$")
+    local name, realm = full:match("^(.-)%-(.*)$")
     if not name then return full end
+    -- A client that names no realm (Forever's 1.60.1.71037) names every player by name alone, as its own roster
+    -- does: "Name-Realm" there is nobody, and "Name-" was a whisper to "Onkel Erling-" (2026-11-20).
+    local raw = GetRealmName and GetRealmName()
+    if realm == "" or type(raw) ~= "string" or raw == "" then return name end
     local function plain(s) return (s or ""):gsub("[%s%-']", ""):lower() end
     return plain(realm) == plain(LIB.Realm()) and name or full
 end
@@ -375,7 +415,9 @@ function LIB.GuildKey()
     if not IsInGuild() then return nil end
     local name, _, _, realm = GetGuildInfo("player")
     if not name then return nil end
-    return name .. "-" .. (realm or LIB.Realm())
+    if type(realm) ~= "string" or realm == "" then realm = LIB.Realm() end
+    if not realm then return nil end           -- no realm known: nil, never "Guild-", a store nobody had
+    return name .. "-" .. realm
 end
 
 -- Kept for old callers, but does nothing: C_GuildInfo.GuildRoster() pops Forever's "blocked from an
@@ -729,6 +771,121 @@ local function AllSavedTables()
     for _, b in pairs(LIB.minimapButtons or {}) do add(b.store) end
     for _, p in pairs(LIB.welcomePages or {}) do add(p.store) end
     return list
+end
+
+-- ---------------------------------------------------------------------------
+-- The realm when the client names none (LIB.Realm, above)
+-- ---------------------------------------------------------------------------
+--- This character's name as keys write it before the dash: the name and, where the client gives one, the
+--- surname - what UnitName gives once no realm is named. Not NameParts, which asks LIB.Realm.
+local function MyPlainName()
+    local get = UnitNameUnmodified or UnitName
+    if not get then return nil end
+    local name, second = get("player")
+    if Secret(name) or Secret(second) or type(name) ~= "string" or name == "" or name == UNKNOWNOBJECT then
+        return nil
+    end
+    if type(second) == "string" and second ~= "" then
+        name = name .. Separator("CHARACTERNAME_SURNAME_SEPARATOR", " ") .. second
+    end
+    return name
+end
+
+-- A realm as the live servers and the beta name theirs: "CAMWOWEU4Realm4PvP", "ClassicBetaPvP2". A surname is a
+-- plain word, so "Kriger-Skaalvik" in an old key is not read as a realm.
+local function LooksLikeRealm(s)
+    return s:find("%d") ~= nil or s:find("PvP", 1, true) ~= nil or s:find("PvE", 1, true) ~= nil
+end
+
+-- ---------------------------------------------------------------------------
+-- Names without a realm (2026-11-20): Forever names every player "First Last" and nothing more since build
+-- 1.60.1.71037, its names are unique in the region (the surname is what makes them so), and a realm suffix in
+-- our data was noise: one player stood under up to three (whoever wrote them down gave them their own realm).
+-- For an addon that keys by name alone. The functions above keep their "Name-Realm" for the addons that do not.
+-- ---------------------------------------------------------------------------
+--- Any key as "First Last": what follows the dash goes, up to an order's "#id", which stays ("Kari-Realm#7" is
+--- "Kari#7"); a key with no dash, or anything else, as it is. Every run of dashes counts as one ("Name---Realm").
+function LIB.Plain(key)
+    if type(key) ~= "string" then return key end
+    local name, rest = key:match("^([^%-#]+)%-[^%s#]*(.*)$")
+    if name then return name .. rest end
+    return key
+end
+
+--- Who I am as "First Last" (the surname where the client gives one), or nil while the client will not say.
+function LIB.PlainMe()
+    return MyPlainName()
+end
+
+--- Remember this character's realm in every saved table the lib knows, for the next session. Returns whether it
+--- was kept anywhere: before the saved tables are registered there is nowhere yet.
+function LIB.RememberRealm(realm)
+    local me = MyPlainName()
+    if not (me and type(realm) == "string" and realm ~= "") then return false end
+    local kept = false
+    for _, t in ipairs(AllSavedTables()) do
+        if type(t.libRealms) ~= "table" then t.libRealms = {} end
+        t.libRealms[me] = realm
+        kept = true
+    end
+    return kept
+end
+
+--- This character's realm from the saved tables: the one remembered for it, else the realm its own old keys
+--- carry there ("Critical Mango-CAMWOWEU4Realm4PvP", "...#123" for an order), the most of them. Returns the realm
+--- or nil, and whether the answer is final: not before a saved table is there to ask.
+function LIB.RecallRealm()
+    local me = MyPlainName()
+    local tables = AllSavedTables()
+    if not me or #tables == 0 then return nil, false end
+    for _, t in ipairs(tables) do
+        local r = type(t.libRealms) == "table" and t.libRealms[me]
+        if type(r) == "string" and r ~= "" then return r, true end
+    end
+    local prefix, count, any, budget = me .. "-", {}, {}, 60000
+    local function Look(s)
+        if type(s) ~= "string" or #s > 80 then return end
+        if s:sub(1, #prefix) == prefix then
+            local r = s:sub(#prefix + 1):match("^([^%-#]+)")
+            if r and LooksLikeRealm(r) then count[r] = (count[r] or 0) + 1 end
+        end
+        -- anyone's "Name-Realm" or "Name-Realm#id": the realm most keys here carry, the last resort below
+        local r = s:match("^[^%-]+%-([^%-#]+)#?%d*$")
+        if r and LooksLikeRealm(r) then any[r] = (any[r] or 0) + 1 end
+    end
+    local function Scan(t, depth)
+        for k, v in pairs(t) do
+            budget = budget - 1
+            if budget <= 0 then return end
+            Look(k)
+            Look(v)
+            if type(v) == "table" and depth < 6 then Scan(v, depth + 1) end
+        end
+    end
+    for _, t in ipairs(tables) do
+        if budget > 0 then Scan(t, 1) end
+    end
+    local function Most(c)
+        local best, most = nil, 0
+        for r, n in pairs(c) do
+            if n > most or (n == most and best and r < best) then best, most = r, n end
+        end
+        return best
+    end
+    local own = Most(count)
+    if own then return own, true end
+    -- A character with no key of its own here - one made since the client stopped naming realms - stands on the
+    -- realm the account's other characters were remembered on: what matters is that this client's keys match the
+    -- data it keeps, and that data is the account's. A first install has none, and keys are names alone.
+    local others = {}
+    for _, t in ipairs(tables) do
+        for _, r in pairs(type(t.libRealms) == "table" and t.libRealms or {}) do
+            if type(r) == "string" and r ~= "" then others[r] = (others[r] or 0) + 1 end
+        end
+    end
+    -- and with none remembered either (a new character logged in before any old one was): the realm most of the
+    -- keys kept here carry
+    return Most(others) or Most(any), true
 end
 
 --- The client's build number, the SECOND return from GetBuildInfo ("1.60.1" first, then "70009").

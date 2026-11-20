@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Fixed: on Forever's client build 1.60.1.71037 the game no longer names any realm, so every name the addons
+  keep came out as "Name-" with nothing after the dash. A guild's records looked empty, old kill orders arrived
+  again as letters, and whispers went to players like "Onkel Erling-", who do not exist. The library now keeps
+  the realm the game last named for each character, finds it in that character's saved names where it was
+  never kept, and never builds a name ending in a dash. Whispers go to the name alone, as the game itself now
+  names everyone.
+- New: LIB.Plain(key) gives a name or an order's key without its realm ("Kari Ann-Realm" is "Kari Ann",
+  "Kari-Realm#7" is "Kari#7"), and LIB.PlainMe() your own name as the game writes it, surname included, or
+  nil while the game will not say. An addon that keeps players by name alone, as Grudgekeeper now does, uses
+  these; the rest of the library keeps "Name-Realm" for everyone else.
+
 - Fixed before anyone else saw it: removing the welcome window took a scroll helper with it that the
   settings window still used, so opening the window wrote an error to the chat frame.
 - The welcome window is gone - the home page with its cards, every addon's page in it, and the beta
