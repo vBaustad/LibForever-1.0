@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.0
 
 - Fixed: on Forever's client build 1.60.1.71037 the game no longer names any realm, so every name the addons
   keep came out as "Name-" with nothing after the dash. A guild's records looked empty, old kill orders arrived
@@ -12,6 +12,8 @@
   "Kari-Realm#7" is "Kari#7"), and LIB.PlainMe() your own name as the game writes it, surname included, or
   nil while the game will not say. An addon that keeps players by name alone, as Grudgekeeper now does, uses
   these; the rest of the library keeps "Name-Realm" for everyone else.
+
+## 1.1.0
 
 - Fixed before anyone else saw it: removing the welcome window took a scroll helper with it that the
   settings window still used, so opening the window wrote an error to the chat frame.
