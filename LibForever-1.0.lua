@@ -12,7 +12,7 @@
 --   data       shared access to generated Forever data (recipes, professions, stations)
 --   store      saved-variable defaults, schema versions and ordered migrations, and whether
 --              the client loaded the saved variables at all (SavedVariablesLoaded)
-local MAJOR, MINOR = "LibForever-1.0", 21
+local MAJOR, MINOR = "LibForever-1.0", 22
 local LIB = LibStub and LibStub:NewLibrary(MAJOR, MINOR)
 if not LIB then return end
 
@@ -590,10 +590,23 @@ local function Retry(m)
     queue[#queue + 1] = m
 end
 
--- Called by ChatThrottleLib (through AceComm) for every chunk: (message, sent, bytes so far, result).
--- The last chunk reports bytes == the whole length; that is when the message is settled.
-local function OnChunk(m, sent, bytes, result)
-    if not sent and not m.refusal then m.refusal = result or RESULT.GeneralError or 9 end
+local REFUSED = "Refused"   -- a refusal that came without its code
+local MAX_TRIES = 3         -- how often such a refusal is sent again, guild messages only
+
+-- Called through AceComm for every chunk. AceComm (MINOR 14) calls (message, bytes so far, whole length, didSend):
+-- ChatThrottleLib calls back (its callback argument, didSend, result), AceComm's callback argument is the byte
+-- count, and CTL's result code never reaches us. Until MINOR 22 this read (message, sent, bytes, result): `sent` was
+-- a number and always true, so no refusal was ever seen, every chunk counted as a message sent, and what a lockdown
+-- refused was never sent again (SnoopDoggyBag on Grudgekeeper's CurseForge page, 2026-11-29). The old shape is still
+-- read, should another addon's copy of AceComm win through LibStub. The last chunk settles the message.
+local function OnChunk(m, a, b, c)
+    local bytes, ok, result
+    if type(a) == "number" then
+        bytes, ok = a, c ~= false
+    else
+        bytes, ok, result = b, a, c
+    end
+    if not ok and not m.refusal then m.refusal = result or REFUSED end
     if (bytes or 0) < m.length then return end
     local s = Stats(m.prefix)
     if not m.refusal then
@@ -604,7 +617,12 @@ local function OnChunk(m, sent, bytes, result)
     end
     local reason = RESULT_NAME[m.refusal] or tostring(m.refusal)
     s.refused[reason] = (s.refused[reason] or 0) + 1
-    if m.refusal == LOCKDOWN then
+    -- Without the code a lockdown and an offline target look alike, so a whisper is let go (sent again it could
+    -- only fail again, with a line in chat each time) and a guild message is tried a few more times.
+    local again = m.refusal == LOCKDOWN
+        or (m.refusal == REFUSED and m.dist ~= "WHISPER" and (m.tries or 0) < MAX_TRIES)
+    if again then
+        m.tries = (m.tries or 0) + 1
         m.refusal = nil
         Retry(m)
     end

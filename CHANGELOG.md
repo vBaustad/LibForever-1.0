@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: a message the game refused, for instance during an addon-message lockdown, was never sent again, and a
+  long message counted once per chunk as sent. The library read AceComm's chunk callback in the wrong order, so it
+  never saw a refusal at all. Now a refused guild message waits and is tried up to three more times when the
+  restriction changes or something else gets through; a refused whisper is let go, since without the game's
+  reason an offline player and a lockdown look the same. Reported by SnoopDoggyBag. (MINOR 22)
+
 ## 1.2.0
 
 - Fixed: on Forever's client build 1.60.1.71037 the game no longer names any realm, so every name the addons
