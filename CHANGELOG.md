@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.1
 
 - Fixed: a message the game refused, for instance during an addon-message lockdown, was never sent again, and a
   long message counted once per chunk as sent. The library read AceComm's chunk callback in the wrong order, so it
